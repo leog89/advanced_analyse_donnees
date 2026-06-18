@@ -1,0 +1,647 @@
+---
+title: "Projet - UE Analyse de Données Avancée"
+author: "Léo GAUTHIER"
+format: 
+  html:
+    theme: sandstone
+editor: visual
+---
+
+```{r, include=FALSE, message=FALSE, warning=FALSE, results='hide'}
+# Importation des modules nécessaires à l'analyse
+set.seed(42)
+library(tidyverse)
+library(dplyr)
+library(ggplot2)
+library(knitr) # Pour la présentation
+library(fmsb) # pour une représentation graphique sous forme de radar
+library(scales) # pour de l'esthétique sur les radars
+
+library(factoextra)
+library(FactoMineR)
+library(psych)
+library(PCDimension)
+library(nFactors) # pour l'analyse parallèle
+```
+
+# Classification hiérarchique des profils de joueurs de football : une étude à partir des données FIFA.
+
+Ce projet a été l'opportunité de travailler avec des données liées au football, un sport qui me passionne. L'objectif est de mettre en place une classification ascendante hiérarchique afin d'identifier le poste des joueurs à partir de leurs profils (technique et physique).
+
+## Présentation du jeu de données
+
+Il existe évidemment de nombreux jeux de données autour du football, mais il n'a pas été facile d'en trouver un exploitable par CAH sans trop de prétraitement. J'ai décidé d'utiliser le jeu de données **Football Players Data - FIFA Football Players Dataset of 17000 Players From sofifa.com**, disponible [ici](https://www.kaggle.com/datasets/maso0dahmed/football-players-data) depuis Kaggle.
+
+C'est un jeu de données basé sur les joueurs présents dans le jeu vidéo FIFA 2019.
+
+```{r, echo=FALSE}
+df = read.csv2("fifa_players.csv", sep=",")
+
+kable(head(df, digits=2))
+```
+
+## Nettoyage des données
+
+Avant de procéder à l'analyse, il faut nettoyer les données. Cette étape consistera notamment à supprimer les variables qui n'interviendront ni dans l'analyse ni dans l'interprétation des résultats.
+
+Compte tenu de notre objectif, les variables à retenir pour l'analyse seront les variables quantitatives, qui attribuent une note sur un aspect technique ou physique du joueur. On retrouvera ainsi, de manière non-exhaustive :
+
+-   `finishing` : la qualité de finition des actions offensives,
+
+-   `stamina` : l'endurance du joueur,
+
+-   `sliding_tackle` : l'adresse du joueur dans les tacles glissés,
+
+-   `curve` : la qualité des effets dans les frappes,
+
+-   `height_cm` et `weight_kgs` : la taille (en centimètres) et le poids (en kilogrammes).
+
+Pour l'interprétation des résultats, il est important de garder le nom du joueur mais aussi le poste auquel il joue. Un premier problème est donc la structure de la variable `position`, qui renseigne tous les postes joués par le joueur. Vérifions le nombre de positions différentes :
+
+```{r}
+length(unique(df$positions))
+```
+
+On a alors $890$ combinaisons de "positions" différentes. On gardera alors la première position mentionnée, qui fait référence au poste principal.
+
+De plus, le jeu de données contient $17 954$ observations. On se restreindra aux $1 000$ joueurs les mieux notés. Cela permettra de réduire énormement les temps de calculs et d'obtenir des graphiques lisibles. Cette restriction peut se justifier footballistiquement. En effet, les joueurs évoluant au plus haut niveau ont tendance à se spécialiser dans un poste ou une position particulière, là où les joueurs évoluant dans les divisions inférieures jouent des rôles plus flexibles.
+
+Voici un aperçu du jeu de données prêt à l'utilisation :
+
+```{r, echo=FALSE}
+# Je commence par me restreindre aux 1000ers joueurs
+
+football = df %>%
+  arrange(desc(overall_rating)) %>%
+  slice(1:1000)
+
+# J'isole le poste principal 
+
+football$main_position = sub(",.*", "", football$positions)
+
+# Je supprime désormais les variables qui n'interviendront pas dans la suite
+
+variables_inutiles = c("age", "full_name", "birth_date", "positions" ,"nationality", "potential", "value_euro", "wage_euro", "preferred_foot", "international_reputation.1.5.", "weak_foot.1.5.", "skill_moves.1.5.", "body_type", "release_clause_euro", "national_team", "national_rating", "national_team_position", "national_jersey_number")
+
+football = football %>%
+  select(-all_of(variables_inutiles))
+
+# Les dernières transformations pour le confort d'utilisation :
+# Conversion au format numérique
+football$height_cm = as.numeric(football$height_cm) 
+football$weight_kgs = as.numeric(football$weight_kgs)
+# Replace le poste parmi les premières variables (plus clair)
+football = football %>% relocate(main_position, .after = 1) 
+
+kable(head(football, digits=2))
+```
+
+## Statistiques descriptives et graphiques exploratoires
+
+### 1. Statistiques descriptives
+
+Maintenant que notre jeu de données est prêt à être utilisé, intéressons-nous aux statistiques descriptives.
+
+```{r, echo=FALSE}
+kable(describe(football[,3:34]))
+```
+
+Le joueur moyen mesure donc 1 mètre 76, pèse 77 kilos et a la note globale de 80.
+
+Présentons désormais la répartition des postes :
+
+```{r, echo=FALSE}
+counts = as.data.frame(table(football$main_position))
+colnames(counts) = c("main_position", "Counts")
+
+ggplot(counts, aes(x = main_position, y = Counts, fill = as.factor(main_position))) +
+  geom_col() +
+  geom_text(aes(label = Counts), vjust = -0.3, size = 5) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.1))) +
+  labs(
+    title = "Fréquence par poste principal",
+    x = "Poste",
+    y = "Fréquence"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(legend.position = "none")
+```
+
+On remarque que certains postes sont sous-représentés : les Center-Forward (CF), les Left-Wing Back (LWB) et les Right-Wing Back (RWB).
+
+#### Aparté sur les postes
+
+On retrouve 15 postes différents dans notre jeu de données, ce qui est plus de postes qu'il n'y a de joueurs sur le terrain. Voici les postes classiques au football :
+
+![](position-football.jpg){width="983"}
+
+La représentation des postes dans notre jeu de données est très intéressante. On retrouve notamment très peu de Center-Forward, qui sont des attaquants qui participent au jeu en décrochant et en essayant de briser les lignes. On peut les rapprocher d'un faux 9 ou d'un second attaquant dans le football "réel", à mi-chemin entre un 9 pur (buteur, point d'appui et de fixation) et d'un 10 (milieu offensif créateur et participatif). C'est un poste qui apparaît uniquement dans des formations très particulière, d'où la sous-représentation.
+
+Le Left-Wing Back n'est pas à confondre avec les Left-Back. La différence entre les deux postes est faite dans le schéma tactique proposé par l'entraîneur. On retrouve notamment les Left-Wing Back lorsque l'équipe s'organise avec une défense à 3 centraux. Ainsi, les Left-Wing Back endossent moins le rôle défensif qu'un Left-Back dans une défense à 4, et vont amener plus de danger dans les deuxième et troisième tiers du terrain. Ils se projettent énormément, dédoublent avec les ailiers.
+
+Le Left-Wing Back est donc un poste plus situationnel, qui sera particulièrement intéressant face à certaines équipes. Ainsi, on retrouve très peu de joueurs étant majoritairement des Left-Wing Back, mais les Left-Back ou les Left-Wing occupent généralement ce rôle si nécessité.
+
+On peut faire la même analogie pour les Right-Wing Back.
+
+La sous-représentation de ces postes est donc due aux schémas tactiques à la mode dans le monde en ce moment.
+
+Ces points permettront d'avoir une interprétation plus claire des résultats obtenus.
+
+### 2. Graphiques exploratoires
+
+On présente maintenant quelques graphiques exploratoires pour illustrer notre jeu de données.
+
+Commençons par afficher la distribution de la note générale :
+
+```{r, echo=FALSE}
+#Distribution de la note générale
+ggplot(football, aes(x = overall_rating)) +
+  geom_histogram(binwidth = 1, fill = "steelblue", color = "white") +
+  labs(title = "Distribution de la note générale")
+
+```
+
+On peut également représenter des nuages de points pour identifier une première structure ou des corrélations :
+
+```{r, echo=FALSE}
+pairs(football[,c("overall_rating","stamina","dribbling","finishing", "sliding_tackle", "strength")])
+```
+
+On observe déjà deux groupes de joueurs clairement distincts. Il faudra également prendre en compte les corrélations visibles entre certaines variables.
+
+Passons maintenant à l'analyse pour valider ces assertions.
+
+## Le problème de classification
+
+### 1. Méthodologie choisie
+
+Le jeu de données est composé de 34 variables et 1000 observations. Nos variables sont toutes quantitatives, à l'exception du nom du joueur et du poste mais ces variables n'interviendront pas dans la classification. L'utilisation d'un algorithme de Classification Ascendante Hiérarchique (CAH) est donc justifiée par cette structure.
+
+Pour pouvoir mettre en place cet algorithme, il faut cependant définir une mesure de dissemblance entre les individus (généralement une mesure de distance usuelle) et entre les classes d'individus (l'indice d'agrégation).
+
+On traite des données quantitatives donc il semble très naturel d'utiliser la distance euclidienne $d(\cdot, \cdot)$ comme mesure de dissemblance entre les individus :
+
+$$ d(x_i,x_j) = \sqrt{\sum_{k=1}^p(x_i^{(k)}-x_j^{(k)})^2} $$
+
+où $p$ est le nombre de variables du jeu de données.
+
+Pour l'indice d'agrégation, on aime avoir un indice qui évite le phénomène d'inversion qui rend les dendogrammes compliqués à interpréter. L'indice très utilisé qui évite ce phénomène est l'indice de Ward :
+
+$$ \delta_W(C_1, C_2) = I(C_1 \cup C_2) - \left[I(C_1)+I(C_2)\right] $$
+
+où $C_1$ et $C_2$ sont des classes d'individus et $I(C) = \displaystyle\sum_{i \in C}||x_i - \frac1{n_C}\sum_{i \in C}x_i||^2$ est l'inertie de la classe $C$.
+
+Puisqu'on dispose ici de 32 variables corrélées, il sera intéressant de réaliser une ACP en amont de la CAH. Cela permet d'obtenir des variables synthétiques décorrélées et de réduire la dimension du jeu de données. Elle permettra de faciliter la visualisation des classes obtenues.
+
+### 2. Justification du nombre de classes retenues
+
+Je commence par faire une ACP sur le jeu de données pour synthétiser l'information contenue dans les 32 variables explicatives :
+
+```{r, echo=FALSE}
+# ACP  
+
+acp.foot = PCA(football, quali.sup = 1:2, scale.unit=T, ncp=Inf, graph=FALSE) #pas de graphiques car les labels rendre le truc illisible  
+
+# Interprétation 
+fviz_pca_ind(acp.foot, label = "none") 
+fviz_pca_var(acp.foot)
+```
+
+Déterminons le nombre d'axes factoriels à retenir, puis interprétons-les. Pour choisir le nombre d'axes, on dispose de différents critères.
+
+-   **Ébouli des valeurs propres**
+
+```{r, echo=FALSE}
+fviz_eig(acp.foot, addlabels = TRUE)
+```
+
+On pourrait donc retenir 2 ou 5 axes factoriels d'après l'ébouli des valeurs propres.
+
+-   **Critère de Kaiser**
+
+```{r}
+ev = acp.foot$eig[,1]
+sum(ev > 1)
+```
+
+Le critère de Kaiser recommande de conserver 5 axes factoriels interprétables.
+
+-   **Analyse parallèle**
+
+Puisqu'il n'y a rien de très clair, j'utilise la méthode de l'analyse parallèle. C'est un critère de décision plus objectif que l'ébouli des valeurs propres et qui a tendance à être moins généreux que le critère de Kaiser car elle est basée sur des simulations. C'est une méthode que j'ai découverte et utilisée dans le cadre de mon stage, et se déroule en plusieurs étapes : on calcule d'abord les valeurs propres de l'ACP, puis on simulera ici $N=1000$ jeu de données aléatoires par Monte-Carlo non corrélés, de même dimension que le jeu de données d'intérêt. On calcule ensuite ensuite les valeurs propres des $1000$ matrices de corrélations puis on comparé les valeurs propres du jeu de données d'intérêt au $0.95$-quantile de la distribution des valeurs propres aléatoires, et je conserverais celle supérieures à ce quantile. Les axes dont les valeurs propres observées dépassent ce seuil sont conservés : ce sont ceux qui expliquent plus de variance que ce qu'on obtiendrait avec un jeu de données aléatoire, et donc qui apportent une information réelle sur la structure de ce jeu de données.
+
+```{r, echo=FALSE}
+ap <- parallel(subject=nrow(football),var=ncol(football[,3:34]), rep=1000, cent=.05)  
+ns = nScree(x=ev, aparallel = ap$eigen$qevpea)  
+plotnScree(ns)
+```
+
+Les différents critères s'accordent donc pour retenir 5 axes factoriels interprétables.
+
+Avant de passer à la CAH, il faut interpréter les axes factoriels pour pouvoir interpréter la partition finale :
+
+```{r, echo=FALSE}
+fviz_contrib(acp.foot, choice = "var", axes = 1) +   
+  ggtitle("Contributions des variables sur l'axe 1")
+```
+
+Le premier axe regroupe les variables relatives aux capacités offensives d'un joueur.
+
+```{r, echo=FALSE}
+fviz_contrib(acp.foot, choice = "var", axes = 2) +   
+  ggtitle("Contributions des variables sur l'axe 2")
+```
+
+Ce deuxième axe fait référence aux capacités de défense.
+
+```{r, echo=FALSE}
+fviz_contrib(acp.foot, choice = "var", axes = 3) +   
+  ggtitle("Contributions des variables sur l'axe 3")
+```
+
+Cet axe fait référence aux capacités physiques d'un joueur
+
+```{r, echo=FALSE}
+# Axe 4
+
+fviz_contrib(acp.foot, choice = "var", axes = 4) +   
+  ggtitle("Contributions des variables sur l'axe 4")  
+
+# Axe 5
+
+fviz_contrib(acp.foot, choice = "var", axes = 5) +   
+  ggtitle("Contributions des variables sur l'axe 5")
+```
+
+Ces deux derniers axes sont difficilement interprétables, mais on ne projettera pas la partition dessus car ils ne regroupent qu'un petit pourcentage de l'inertie totale. On se concentrera sur le premier plan factoriel pour la représentation graphique, qui regroupe $67\%$ de l'inertie totale.
+
+On présente maintenant différents critères pour identifier le nombre optimal de classes.
+
+#### Méthode de la silhouette
+
+On va calculer, pour chaque individu $i$ d'une classe $C$, un coefficient $s_i$ qui mesure si l'individu $i$ est bien "placé" dans son cluster, c'est-à-dire proche des individus dans sa classe et éloigné des autres. Formellement, il est défini par :
+
+$$ s_i = \frac{b_i - a_i}{\max(a_i, b_i)} \in [-1,1] $$
+
+où $a_i$ est la distance moyenne de $i$ et des autres éléments de sa classe, et $b_i$ est la distance moyenne de $i$ aux éléments appartenants à la classe la plus proche.
+
+On calcule ensuite la silhouette pour la classe $C$, donnée par :
+
+$$ S(C) = \frac1{|C|} \sum_{i \in C} s_i $$
+
+puis on va calculer pour un certain nombre $K$ de clusters l'indice de silhouette $S_K$ défini par :
+
+$$ S_K = \frac1K \sum_C S(C) $$
+
+Le critère de sélection du nombre optimal de cluster $k$ est $k^* = \displaystyle\arg \max_{K}(S_K)$. Appliquons ce critère :
+
+```{r, echo=FALSE}
+football_cr = scale(football[,3:34])
+
+fviz_nbclust(football_cr, FUN=hcut, method = "silhouette") +
+  labs(subtitle = "Nombre optimal de clusters selon la silhouette")
+```
+
+La méthode de la silhouette nous indique un nombre de cluster optimal à $k=2$. Mais ce n'est pas vraiment intéressant, on aimerait apporter un peu plus de détails dans cette classification. On retiendra alors la deuxième valeur de $k$ maximisant l'indice de la silhouette, donc ici $k=3$.
+
+#### Méthode du coude
+
+La méthode du coude en clustering est très similaire à la méthode du coude en analyse factorielle. On va calculer pour chaque cluster la somme de l'inertie intra cluster notée $WSS$. Elle est calculée avec la formule suivante :
+
+$$ WSS =\sum_{k=1}^K \sum_{i\in C_k}||x_i - \frac{1}{n_{C_k}} \sum_{i \in C_k} x_i||^2  $$
+
+L'idée est de chercher une rupture sur la courbe. Appliquons cette méthode :
+
+```{r, echo=FALSE}
+fviz_nbclust(football_cr, FUN=hcut, method = "wss") +
+  labs(subtitle = "Nombre optimal de clusters selon la silhouette")
+```
+
+Il n'y a pas de rupture claire mais on peut retenir $k=3$ ou $k=4$ comme étant des candidats prometteurs au nombre optimal de cluster, car après eux la courbe s'aplatit.
+
+#### Indice de Ward
+
+La méthode de l'indice de Ward consiste à agréger les deux classes dont la réunion conduit à la plus faible augmentation de l'inertie intra-classes.
+
+On fait la CAH avec le nombre de classes idéal selon ce critère :
+
+```{r, echo=FALSE}
+# On refait l'ACP seulement avec les 5 axes retenus
+acp.foot2 = PCA(football, quali.sup = 1:2, scale.unit=T, ncp=5, graph=FALSE)
+
+# Choix du nombre de cluster optimal fait avec l'indice de Ward
+foot.hcpc= HCPC(acp.foot2, nb.clust = -1, min=3, max=15, graph=TRUE, nb.par = Inf)
+```
+
+Ici, l'indice de Ward recommande d'utiliser une partition à $k=3$ classes. HCPC fait la recherche de la meilleure coupure du dendogramme de la manière suivante :
+
+```{r}
+# Valeur du critère quot : 
+foot.hcpc$call$t$quot
+
+# Coupe optimale du dendogramme :
+order(foot.hcpc$call$t$quot)+2
+```
+
+Où `quot` est le ratio $\frac{I_W(k)}{I_W(k-1)}$, avec $I_W(k)$ l'inertie intra-classe de la partition en $k$ classes. On choisit la partition qui minimise ce ratio.
+
+```{r, echo=FALSE}
+quot = sort(foot.hcpc$call$t$quot)
+coup = order(foot.hcpc$call$t$quot)+2
+coup = as.character(coup)
+data = data.frame(coup, quot)
+data$coup = factor(data$coup, coup)
+ggplot(data, aes(x = coup, y = quot)) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Nombre de classe",
+  y = "Critère FactoMineR",
+  title = "Classement des meilleures partitions") +
+  coord_cartesian(ylim = c(0.65, 0.95))
+```
+
+Puisque les différents critères explorés ont l'air de s'accorder sur une classification optimale avec $k=3$ clusters, nous allons continuer avec cela.
+
+### 3. Description des classes obtenues
+
+#### Caractérisation de la partition par les variables
+
+On affiche les relations entre la partition et les variables, qu'elles soient qualitatives ou quantitatives. L'idée est d'identifier les variables caractéristiques d'une classe, c'est-à-dire si les individus d'une classe possèdent des valeurs remarquables (éloignée de la moyenne pour les variables quanti, fréquence faible/élevée pour les variables quali) pour cette variable par rapport aux individus de la population générale.
+
+```{r, echo=FALSE}
+foot.hcpc$desc.var
+```
+
+Tout d'abord, on a le test du $\chi^2$ entre la variable `main_position` et les clusters, qui consiste à tester l'hypothèse nulle $\mathcal{H}_0 :$ il y a indépendance entre la partition et la position principale des joueurs. On obtient une p-valeur très faible, extrêmement proche de 0. On ne rejette donc pas l'hypothèse d'indépendance des clusters et de la position principale des joueurs.
+
+Ensuite, on a la caractérisation des classes par les modalités de la variable `main_position`. On retrouve aussi différents indicateurs, notamment Cla/Mod qui illustre le profil en terme de poste de ce cluster, et Mod/Cla est la proportion des joueurs d'un poste dans chaque cluster. Cla/Mod est donc très utile pour décrire le profil type du cluster (indicateur de spécificité), et Mod/Cla est très utile pour évaluer l'homogénéité des clusters (indicateur d'homogénéité). On retrouve également une p-valeur et un v-test, correspond au test de l'hypothèse $\mathcal{H}_0 :$ les individus de la classe $k$ ont été tirés au hasard dans la population. Il vise donc à évaluer le caractère significatif de la position principale $m$ dans la classe $k$. Le test est basé sur une loi hypergéométrique, et la valeur test mesure l'écart entre la proportion d'une position dans une classe et la proportion générale dans la population.
+
+Les résultats sont très marqués :
+
+-   Le premier cluster est composé à $100\%$ de gardiens, et contient $100\%$ des gardiens.
+
+-   Le deuxième cluster contient $100\%$ des défenseurs centraux et des latéraux gauches, ainsi que $87.5\%$ des latéraux droits, $83\%$ des milieux défensifs et $50\%$ des défenseurs droits. C'est un cluster composé principalement des défenseurs et des milieux défensif, bien qu'on retrouve $17\%$ des milieux centraux.
+
+-   Le troisième cluster contient $100\%$ des milieux offensifs, des milieux gauches, des ailiers droits, des ailiers gauches et des buteurs, $97\%$ des milieux droits, $93\%$ des attaquants de pointe ainsi que $82\%$ des milieux centraux. C'est donc un cluster regroupant les joueurs à vocation offensives.
+
+On retrouve ensuite les associations entre les variables quantitatives et la partition. On retrouve un coefficient $\eta^2$ (qui est en fait un $R^2$) et indique donc quelle proportion de la variance de chaque variable est expliquée par la partition. La p-valeur indiquée correspond à un test d'égalité des moyennes de la variable dans les K classes comme en Anova. Ainsi, les variables les plus discriminantes semblent être la finition, la qualité de passe, la qualité de dribble, les contrôles, la puissance des tirs et le positionnement, tandis que les variables les moins discriminantes semblent être la force, les sauts et les réactions.
+
+La dernière partie de la sortie est la description des classes sur la base des variables quantitatives. On a également une p-valeur et une statistique de test, qui viennent du test de $\mathcal{H}_0 :$ les individus de la classe $k$ ont été tirés au hasard dans la population. Je décris rapidement les résultats visibles avant de les présenter sous forme graphique, ce qui sera plus facilement compréhensible.
+
+-   Le premier cluster rassemble des joueurs dont les points forts sont principalement une grande taille et un poids plus élevé que la moyenne. Ils sont en revanche moins bons sur l'aspect technique (dribble, tir, contrôle, passe) et moins endurants que la moyenne.
+-   Le deuxième cluster rassemble des joueurs particulièrement bon en tacles, en marquage, interceptions et avec un meilleur jeu physique (poids, "force", jeu de tête) que la moyenne. Ils ont cependant une moins bonne vision de jeu que la moyenne, et sont également moins agiles et moins bons en finition devant le but.
+-   Le dernier cluster contient des joueurs qui excellent dans les gestes techniques tels que les dribbles, les passes, avec une meilleure vitesse que la moyenne et qui ont une meilleure finition que la moyenne. Ils sont cependant moins lourds et moins grands que la moyenne, mais aussi moins "forts" physiquement. Ils sont également moins bons dans les variables défensives que la moyenne.
+
+**Quelques graphiques pour illustrer les variables quantitatives :**
+
+```{r, echo=FALSE}
+classe = foot.hcpc$data.clust$clust  
+
+ggplot(football, aes(x=classe, y=height_cm)) +  
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) +   
+  ggtitle("Taille dans les 3 classes") + 
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black") 
+```
+
+On voit que les gardiens ont tendance à être bien plus grands que les joueurs de champs, et ont une faible variance dans la distribution de leurs taille, là où les défenseurs et les attaquants ont une dispersion bien plus importante. De plus, on retrouve bien une différence de taille assez marquée en terme de moyenne pour les défenseurs et les attaquants.
+
+```{r, echo=FALSE}
+# Standing tackle
+ggplot(football, aes(x=classe, y=standing_tackle)) +
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) +
+  ggtitle("Standing tackle en fonction des classes") + 
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black")
+
+# Sliding tackle
+ggplot(football, aes(x=classe, y=sliding_tackle)) +   
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) +
+  ggtitle("Sliding tackle en fonction des classes") + 
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black") 
+```
+
+Pour les variables basées sur les tacles, on retrouve bien une différence très marquée entre les gardiens et les autres classes, et une grande dispersion pour les joueurs offensifs. Certains ne font pas l'effort défensifs, tandis que d'autres sont très actifs aussi sur l'aspect défensif.
+
+```{r, echo=FALSE}
+ggplot(football, aes(x=classe, y=finishing)) +
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) +
+  ggtitle("Finition en fonction des classes") +
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black")
+```
+
+Les joueurs offensifs sont bien meilleurs en finition.
+
+```{r, echo=FALSE}
+ggplot(football, aes(x=classe, y=dribbling)) + 
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) +
+  ggtitle("Qualité de dribble en fonction des classes") +
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black")
+```
+
+Les joueurs offensifs sont meilleurs en dribbles.
+
+```{r, echo=FALSE}
+ggplot(football, aes(x=classe, y=penalties)) +
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) + 
+  ggtitle("Qualité au penalty en fonction des classes") +  
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black")
+```
+
+Etonnament, on retrouve des gardiens et des défenseurs très à l'aise au point de pénalty, plus que certains joueurs offensifs.
+
+```{r, echo=FALSE}
+# Temps de réaction
+ggplot(football, aes(x=classe, y=reactions)) + 
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) + 
+  ggtitle("Temps de réaction en fonction des classes") + 
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black")
+
+# Saut
+ggplot(football, aes(x=classe, y=jumping)) +
+  geom_point(aes(shape=classe, color=classe),size=3,                                                position=position_jitter(width = 0.03)) + 
+  ggtitle("Saut en fonction des classes") +
+  stat_summary(fun=mean, geom="point", shape=3, size=3, color="black")
+```
+
+Ici, on se rend bien compte que le temps de réaction ou le saut ne sont pas des variables discriminantes entre les 3 classes.
+
+Bien que la moyenne de chaque variable quantitative soit déjà présente dans la sortie précédente, on les recalcule en fonction des clusters pour les réutiliser plus tard :
+
+```{r, echo=FALSE}
+mean_by_cluster = football %>%   
+  mutate(classe = factor(classe)) %>%   
+  group_by(classe) %>%  
+  summarise(across(where(is.numeric), mean)) 
+
+kable(head(mean_by_cluster, digits=2)) 
+```
+
+#### Caractérisation de la partition par les individus
+
+Il est également très intéressant de caractériser la partition par les individus
+
+Tout d'abord, regardons les paragons, qui sont les individus les plus proches du centre de gravité de la classe :
+
+```{r, echo=FALSE}
+foot.hcpc$desc.ind$para
+```
+
+On identifie ces 3 joueurs qui représentent le joueur "moyen" de chaque cluster :
+
+-   Cluster 1 :
+
+```{r, echo=FALSE}
+# Cluster 1 :
+kable(football[703,]) 
+```
+
+-   Cluster 2 :
+
+```{r, echo=FALSE}
+# Cluster 2 :
+kable(football[649,]) 
+```
+
+-   Cluster 3 :
+
+```{r, echo=FALSE}
+# Cluster 3 : 
+kable(football[494,])
+```
+
+On retrouve bien un gardien pour le premier cluster, un défenseur central pour le deuxième cluster et un milieu offensif pour le dernier cluster.
+
+On regarde également les individus "extrêmes", qui sont les individus les plus éloignés du centre de gravité des autres classes
+
+```{r, echo=FALSE}
+foot.hcpc$desc.ind$dist
+```
+
+Identifions ces joueurs :
+
+-   Cluster 1 :
+
+```{r, echo=FALSE}
+# Cluster 1 
+kable(football[324,])
+```
+
+-   Cluster 2 :
+
+```{r, echo=FALSE}
+# Cluster 2 : 
+kable(football[654,])
+```
+
+-   Cluster 3 :
+
+```{r, echo=FALSE}
+# Cluster 3 :  
+kable(football[1,])
+```
+
+On identifie bien 3 joueurs cohérents. On propose également une représentation en forme de radar, très utilisée dans le monde du football, en fonction de quelques-unes des variables discriminantes identifiées précédemment.
+
+**Premier graphique comparant les individus extrêmes entre eux**
+
+```{r, echo=FALSE}
+# Set-up du radar
+
+vars_radar = c("weight_kgs", "sliding_tackle", "marking", "interceptions", "finishing", "dribbling", "positioning")
+joueurs_extremes = football[c(324, 654, 1), vars_radar]
+
+radar_data = rbind(apply(football[,vars_radar], 2, max),   
+                   apply(football[,vars_radar], 2, min),        
+                   joueurs_extremes[1,], joueurs_extremes[2,],   
+                   joueurs_extremes[3,])
+
+noms_extremes = c("J. Pavlenka", "J. Vestergaard", "L. Messi") 
+
+rownames(radar_data) = c("Max","Min", noms_extremes) 
+
+cols = c(rgb(1,0,0,0.5), rgb(0,0,1,0.5), rgb(0,1,0,0.5))  
+
+# Radar 
+
+radarchart(radar_data, pcol = cols, plwd = 2, plty = 1, 
+           cglcol="grey", cglty = 1, cglwd=0.8, vlcex=0.8) 
+
+# Ajout d'une légende
+
+legend(x = "topright", legend = noms_extremes, col = cols, lty=1, lwd = 2, bty="n", cex=0.8)
+```
+
+**Graphique comparant le joueur extrême et le parangon du cluster**
+
+```{r, echo=FALSE}
+joueurs_parangons = football[c(703, 649, 494), vars_radar]  
+
+
+# Cluster 1 :
+
+radar_data_c1 = rbind(apply(football[,vars_radar], 2, max),
+                      apply(football[,vars_radar], 2, min),
+                      joueurs_parangons[1,], 
+                      joueurs_extremes[1,]) 
+
+radar_data_c1 = as.data.frame(radar_data_c1)
+rownames(radar_data_c1) = c("min","max","Joueur moyen","J. Pavlenka")
+
+radarchart(radar_data_c1, pcol = c("steelblue","red"),
+           plwd = c(2, 2), plty = c(1,1), cglcol = "grey",
+           cglty = 1, cglwd = 0.8, vlcex = 0.8)
+
+legend(x = "topright", legend = c("Parangon", "J. Pavlenka"), 
+       col = c("steelblue","red"), lty=1, lwd=2, bty="n", cex=0.8)
+
+
+# Cluster 2 :   
+
+radar_data_c2 = rbind(apply(football[,vars_radar], 2, max),
+                      apply(football[,vars_radar], 2, min),
+                      joueurs_parangons[2,],  
+                      joueurs_extremes[2,])
+
+radar_data_c2 = as.data.frame(radar_data_c2)
+
+rownames(radar_data_c2) = c("min","max","Joueur Moyen","J. Vestergaard") 
+
+radarchart(radar_data_c2, pcol = c("steelblue","red"), 
+           plwd = c(2, 2), plty = c(1,1), cglcol = "grey", 
+           cglty = 1, cglwd = 0.8, vlcex = 0.8)
+
+legend(x = "topright", legend = c("Parangon", "J. Vestergaard"),
+       col = c("steelblue","red"), lty=1, lwd=2, bty="n", cex=0.8)
+
+
+# Cluster 3 :
+
+radar_data_c3 = rbind(apply(football[,vars_radar], 2, max),
+                      apply(football[,vars_radar], 2, min),
+                      joueurs_parangons[3,],
+                      joueurs_extremes[3,])
+
+radar_data_c3 = as.data.frame(radar_data_c3)
+rownames(radar_data_c3) = c("min","max","Joueur Moyen","L. Messi")
+
+radarchart(radar_data_c3, pcol = c("steelblue","red"),
+           plwd = c(2, 2), plty = c(1,1), cglcol = "grey",
+           cglty = 1, cglwd = 0.8, vlcex = 0.8)
+
+legend(x = "topright", legend = c("Parangon", "L. Messi"), 
+       col = c("steelblue","red"), lty=1, lwd=2, bty="n", cex=0.8) 
+```
+
+#### Représentation de la partition sur le plan factoriel
+
+La dernière étape est de projeter les partitions sur le premier plan factoriel :
+
+```{r, echo=FALSE}
+fviz_cluster(foot.hcpc, axes=c(1,2), geom="point", ellipse.type="convex", repel=T)+   coord_fixed(ratio=1)
+```
+
+## Conclusion et ouverture
+
+On a donc une classification qui distinguent bien les joueurs de champs des gardiens. En revanche, la partition ne capte pas bien la différence entre les joueurs offensifs et défensifs.
+
+On sait que, depuis les années 2010, les joueurs polyvalents sont de plus en plus appréciés. De plus, les joueurs les mieux notés font parti des meilleures équipes, et ces meilleures équipes ont tendance aussi depuis quelques années à avoir des joueurs qui changent de poste au long du match (football liquide). C'est une limite à cette notion de poste principal importante, et à prendre en compte dans notre analyse.
+
+On obtient malgré tout des résultats interprétables et qui sont logiques, mais on retrouve cette notion de football liquide dans la projection de la partition sur le plan factorielle, avec les joueurs de champs qui ne sont pas tant différents que ça.
